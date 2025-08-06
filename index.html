@@ -1,0 +1,461 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <title>Mobil Slither.io Firebase Multiplayer</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <style>
+    html, body {margin:0;padding:0;overflow:hidden;background:#222;}
+    #game {background:#222;display:block;}
+    #joystick {position:fixed;bottom:30px;left:30px;width:110px;height:110px;z-index:2;}
+    #admin-panel {display:none;position:fixed;top:10px;left:10px;background:rgba(40,40,40,.93);padding:12px 14px 10px 14px;border-radius:10px;min-width:235px;}
+    #admin-cmd {width:215px;font-size:15px;}
+    #admin-cmd-list {margin-top:7px;margin-bottom:2px;max-height:200px;overflow-y:auto;background:#191c22;border-radius:8px;padding:7px 5px;display:none;box-shadow:0 0 6px #0008;}
+    .cmd-item {padding:7px 8px;cursor:pointer;border-radius:7px;color:#ff0;font-family:monospace;font-size:15px;margin-bottom:2px;}
+    .cmd-item:hover {background:#333;}
+    #skin-select {position:fixed;top:10px;right:10px;z-index:3;}
+    #coins {position:fixed;top:10px;right:170px;color:#ff0;font-size:18px;font-family:sans-serif;}
+    #mini-map {position:fixed;bottom:15px;right:15px;width:100px;height:100px;z-index:4;border:2px solid #333;border-radius:8px;background:#222c;}
+    #msg {position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);background:#222;padding:24px 32px;color:#fff;font-size:21px;display:none;z-index:99;}
+    #chat {position:fixed;bottom:15px;left:50%;transform:translateX(-50%);z-index:5;}
+    #chat input {font-size:16px;width:240px;}
+    #menu-panel {position:fixed;top:0;left:0;width:100vw;height:100vh;background:#222f;z-index:101;display:flex;align-items:center;justify-content:center;}
+    #menu-box {background:#222;padding:32px 28px;border-radius:18px;box-shadow:0 0 24px #000c;}
+    #menu-box h1 {color:#fc0;text-align:center;margin-bottom:20px;}
+    #menu-box input {font-size:18px;padding:7px 10px;margin:7px 0;width:100%;border-radius:6px;border:1px solid #333;background:#191919;color:#fff;}
+    #menu-box button {font-size:18px;padding:8px 16px;background:#fc0;color:#111;border-radius:7px;border:none;margin-top:14px;width:100%;cursor:pointer;transition:.18s;}
+    #menu-box button:hover {background:#ffe266;}
+    #admin-trigger {font-size:13px;color:#999;background:none;border:none;cursor:pointer;text-align:right;float:right;}
+  </style>
+</head>
+<body>
+<!-- Menü ve oda kodu giriş paneli -->
+<div id="menu-panel">
+  <div id="menu-box">
+    <h1>Slither.io Multiplayer</h1>
+    <div>
+      <label style="color:#ccc;">Kullanıcı Adı</label>
+      <input id="menu-name" maxlength="16" placeholder="Adınız" autocomplete="off">
+    </div>
+    <div>
+      <label style="color:#ccc;">Oda Kodu</label>
+      <input id="menu-room" maxlength="10" placeholder="(Boş bırak yeni oda)">
+    </div>
+    <button id="menu-play">Oyuna Başla</button>
+    <button id="admin-trigger" tabindex="-1" onclick="revealAdminInput()">Kodlar</button>
+    <input id="admin-secret" style="display:none;margin-top:10px;" maxlength="20" placeholder="Admin kodunu gir">
+  </div>
+</div>
+
+<canvas id="game"></canvas>
+<div id="mini-map"></div>
+<div id="skin-select"></div>
+<div id="coins">🪙 0</div>
+<div id="admin-panel">
+  <input id="admin-cmd" placeholder="Admin komutunu yaz..." autocomplete="off"/>
+  <div id="admin-cmd-list"></div>
+</div>
+<div id="msg"></div>
+<div id="chat">
+  <input id="chat-input" placeholder="Mesaj yaz..." maxlength="50"/>
+</div>
+<div id="joystick"></div>
+
+<!-- Firebase SDK -->
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-database-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-database.js"></script>
+
+<script>
+window.onload = function() {
+/* ========== Firebase Setup ========== */
+const firebaseConfig = {
+  apiKey: "AIzaSyBcRtHjqPZOBQITVwWBFg6EefNMdX7XTKo",
+  authDomain: "slitherioio.firebaseapp.com",
+  databaseURL: "https://slitherioio-default-rtdb.firebaseio.com/",
+  projectId: "slitherioio",
+  storageBucket: "slitherioio.appspot.com",
+  messagingSenderId: "372249638129",
+  appId: "1:372249638129:web:be0f634ed75fb8f095a550",
+  measurementId: "G-GPSKQ02DV6"
+};
+firebase.initializeApp(firebaseConfig);
+const db = firebase.database();
+
+/* ========== Util ========== */
+function randomStr(n=6) {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  let code = "";
+  for(let i=0;i<n;i++) code += chars[Math.floor(Math.random()*chars.length)];
+  return code;
+}
+
+/* ========== Global State ========== */
+let player = null;
+let roomCode = null;
+let camera = { x: 0, y: 0, zoom: 1 };
+let others = {};
+let foods = {};
+let skin = 0;
+let coins = 0;
+let allSkins = [
+  "#0cf","#f06","#fc0","#0f0","#f80","#09f","#e0e","#ffb","#888","#fff"
+];
+let userId = null;
+let segCount = 12;
+let speed = 4;
+let isAdmin = false;
+let chatMessages = [];
+let muted = false;
+let playerName = "";
+let adminUnlocked = false;
+
+/* ========== Responsive & Yatay Mod ========== */
+const canvas = document.getElementById('game');
+function resizeCanvas() {
+  if (window.innerWidth < window.innerHeight) {
+    document.getElementById('msg').style.display='block';
+    document.getElementById('msg').textContent="Lütfen telefonu yatay çevirin";
+  } else {
+    document.getElementById('msg').style.display='none';
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+  }
+}
+window.addEventListener('resize', resizeCanvas);
+resizeCanvas();
+
+/* ========== Menü Paneli & Admin Kod Girme ========== */
+const menuPanel = document.getElementById('menu-panel');
+const menuName = document.getElementById('menu-name');
+const menuRoom = document.getElementById('menu-room');
+const menuPlay = document.getElementById('menu-play');
+const adminSecret = document.getElementById('admin-secret');
+
+window.revealAdminInput = function() {
+  adminSecret.style.display = "block";
+  adminSecret.focus();
+};
+adminSecret.addEventListener('keydown', function(e){
+  if(e.key==="Enter" && adminSecret.value.trim().toLowerCase()==="demir1003"){
+    adminUnlocked = true;
+    adminSecret.value = "";
+    adminSecret.placeholder = "Admin aktif!";
+    adminSecret.style.background = "#1c3";
+    setTimeout(()=>{adminSecret.style.display="none";adminSecret.style.background="#191919";adminSecret.placeholder="Admin kodunu gir";}, 1200);
+  }
+});
+
+/* ========== Joystick Kontrolü ========== */
+let joystick = { dx: 0, dy: 0 };
+let joystickActive = false;
+let jx0=0, jy0=0;
+const joystickDiv = document.getElementById('joystick');
+joystickDiv.style.width = joystickDiv.style.height = "110px";
+joystickDiv.innerHTML = '<svg width="110" height="110"><circle cx="55" cy="55" r="50" fill="#222a"/><circle id="jc" cx="55" cy="55" r="24" fill="#555"/></svg>';
+const jc = joystickDiv.querySelector('#jc');
+joystickDiv.addEventListener('touchstart', e=>{
+  joystickActive = true;
+  const t = e.touches[0];
+  jx0 = t.clientX; jy0 = t.clientY;
+});
+joystickDiv.addEventListener('touchmove', e=>{
+  if(!joystickActive)return;
+  e.preventDefault();
+  const t = e.touches[0];
+  let dx = t.clientX - jx0;
+  let dy = t.clientY - jy0;
+  let dist = Math.sqrt(dx*dx+dy*dy);
+  if(dist>40){dx=dx/dist*40;dy=dy/dist*40;}
+  jc.setAttribute('cx', 55+dx);
+  jc.setAttribute('cy', 55+dy);
+  joystick.dx = dx/40;
+  joystick.dy = dy/40;
+});
+joystickDiv.addEventListener('touchend', e=>{
+  joystickActive = false;
+  jc.setAttribute('cx', 55); jc.setAttribute('cy', 55);
+  joystick.dx=0;joystick.dy=0;
+});
+
+/* ========== Skin Seçimi ========== */
+const skinSel = document.getElementById('skin-select');
+function renderSkins() {
+  skinSel.innerHTML = '';
+  allSkins.forEach((c,i) => {
+    const d = document.createElement('div');
+    d.style.display='inline-block';
+    d.style.margin='0 2px';
+    d.innerHTML = `<svg width="32" height="32"><circle cx="16" cy="16" r="13" fill="${c}"/></svg>`;
+    d.style.border = i==skin ? '2px solid #fff' : '2px solid #333';
+    d.style.boxSizing='border-box';
+    d.style.cursor='pointer';
+    d.onclick = ()=> {
+      skin=i;
+      saveSkin();
+      renderSkins();
+    };
+    skinSel.appendChild(d);
+  });
+}
+function saveSkin() {
+  if(userId)db.ref('users/'+userId+'/skin').set(skin);
+}
+
+/* ========== Oda Sistemi & Firebase Multiplayer ========== */
+menuPlay.onclick = async function() {
+  playerName = menuName.value.trim() || ("Oyuncu"+Math.floor(Math.random()*1000));
+  roomCode = menuRoom.value.trim().toUpperCase() || randomStr();
+  menuPanel.style.display = "none";
+  await startGame();
+};
+
+async function startGame() {
+  await firebase.auth().signInAnonymously();
+  userId = firebase.auth().currentUser.uid;
+  db.ref('users/'+userId+'/skin').once('value',snap=>{
+    skin = snap.val() || 0;
+    renderSkins();
+  });
+  db.ref('users/'+userId+'/coins').on('value',snap=>{
+    coins = snap.val()||0;
+    document.getElementById('coins').textContent = "🪙 "+coins;
+  });
+  player = {
+    uid: userId,
+    name: playerName,
+    x: Math.random()*3800-1900,
+    y: Math.random()*1800-900,
+    segments: segCount,
+    skin: skin,
+    coins: 0,
+    alive: true,
+    speed: speed
+  };
+  await db.ref('rooms/'+roomCode+'/players/'+userId).set(player);
+  window.addEventListener('beforeunload', ()=>db.ref('rooms/'+roomCode+'/players/'+userId).remove());
+  if(adminUnlocked){
+    isAdmin = true;
+    document.getElementById('admin-panel').style.display='block';
+  }
+  db.ref('rooms/'+roomCode).on('value', snap=>{
+    const room = snap.val()||{};
+    foods = room.foods||{};
+    others = {};
+    for(const [uid,p] of Object.entries(room.players||{})){
+      if(uid!==userId) others[uid]=p;
+      else {
+        player = {...player,...p};
+        skin = p.skin;
+      }
+    }
+  });
+}
+
+/* ========== Oyuncu State Güncelle ========== */
+function updatePlayer() {
+  if(!player)return;
+  player.x += joystick.dx * Math.max(2, 7 - player.segments * 0.03);
+  player.y += joystick.dy * Math.max(2, 7 - player.segments * 0.03);
+  player.x = Math.max(-1900, Math.min(1900, player.x));
+  player.y = Math.max(-900, Math.min(900, player.y));
+  player.skin = skin;
+  db.ref('rooms/'+roomCode+'/players/'+userId).update({
+    x: player.x, y: player.y, skin: player.skin, segments: player.segments, speed: player.speed
+  });
+}
+
+/* ========== Yem, Çarpışma, Coin ========== */
+function checkFood() {
+  for(const [fid,food] of Object.entries(foods)){
+    const dx = food.x-player.x, dy=food.y-player.y;
+    if(dx*dx+dy*dy<400){
+      db.ref('rooms/'+roomCode+'/foods/'+fid).remove();
+      player.segments += 2;
+      coins += 1;
+      db.ref('users/'+userId+'/coins').set(coins);
+    }
+  }
+}
+function spawnFood(n=7) {
+  for(let i=0;i<n;i++){
+    const f = {x:Math.random()*3800-1900, y:Math.random()*1800-900};
+    db.ref('rooms/'+roomCode+'/foods').push(f);
+  }
+}
+
+/* ========== Oyun Döngüsü ========== */
+function renderGame() {
+  camera.x = player && player.x ? player.x : 0;
+  camera.y = player && player.y ? player.y : 0;
+  camera.zoom = 1;
+  ctx.setTransform(camera.zoom,0,0,camera.zoom,canvas.width/2-camera.x*camera.zoom,canvas.height/2-camera.y*camera.zoom);
+  ctx.clearRect(-2100,-1100,4200,2200);
+  ctx.strokeStyle="#444";
+  ctx.lineWidth=7;
+  ctx.strokeRect(-1900,-900,3800,1800);
+  for(const f of Object.values(foods)){
+    ctx.beginPath();
+    ctx.arc(f.x, f.y, 8, 0, Math.PI*2);
+    ctx.fillStyle="#ff0";
+    ctx.fill();
+  }
+  for(const p of Object.values(others)){
+    drawSnake(p,false);
+  }
+  if(player) drawSnake(player,true);
+  requestAnimationFrame(renderGame);
+}
+function drawSnake(p,isSelf) {
+  for(let i=0;i<p.segments;i++) {
+    ctx.beginPath();
+    ctx.arc(p.x-i*14, p.y, 13, 0, Math.PI*2);
+    ctx.fillStyle = allSkins[p.skin%allSkins.length];
+    ctx.globalAlpha = isSelf?1:0.7;
+    ctx.fill();
+    ctx.globalAlpha=1;
+  }
+  ctx.beginPath();
+  ctx.arc(p.x, p.y, 16, 0, Math.PI*2);
+  ctx.fillStyle = isSelf?'#fff':'#eee';
+  ctx.fill();
+}
+
+/* ========== Mini Map ========== */
+function renderMiniMap() {
+  const mm = document.getElementById('mini-map');
+  if(!mm.getContext) return;
+  const ctx2 = mm.getContext('2d');
+  ctx2.clearRect(0,0,100,100);
+  ctx2.fillStyle="#444c";ctx2.fillRect(0,0,100,100);
+  ctx2.fillStyle="#ff0";
+  for(const f of Object.values(foods)){
+    ctx2.fillRect(50+(f.x/38), 50+(f.y/18), 2,2);
+  }
+  ctx2.fillStyle="#f00";
+  for(const o of Object.values(others)){
+    ctx2.fillRect(50+(o.x/38),50+(o.y/18),4,4);
+  }
+  if(player) {
+    ctx2.fillStyle="#0f0";
+    ctx2.fillRect(50+(player.x/38),50+(player.y/18),5,5);
+  }
+}
+setInterval(renderMiniMap,250);
+
+/* ========== Admin Komut Listesi ========== */
+const adminCmds = [
+  {cmd:"/kick [username]", desc:"Oyuncuyu at"},
+  {cmd:"/ban [username]", desc:"Oyuncuyu banla"},
+  {cmd:"/tp [username]", desc:"Oyuncuyu adminin yanına ışınla"},
+  {cmd:"/giveLength [username] [amount]", desc:"Uzunluk ver"},
+  {cmd:"/setSpeed [username] [value]", desc:"Hız ayarla"},
+  {cmd:"/invisible", desc:"Admin görünmez olur"},
+  {cmd:"/godmode", desc:"Admin ölümsüz olur"},
+  {cmd:"/summonFood [amount]", desc:"Haritaya yem ekle"},
+  {cmd:"/clearFood", desc:"Tüm yemleri sil"},
+  {cmd:"/freeze [username]", desc:"Oyuncuyu dondur"},
+  {cmd:"/skinUnlockAll [username]", desc:"Tüm skinleri aç"},
+  {cmd:"/skinSet [username] [skinID]", desc:"Skin ata"},
+  {cmd:"/broadcast [message]", desc:"Tüm oyunculara mesaj"},
+  {cmd:"/mapZoom [value]", desc:"Görüş alanı değiştir"},
+  {cmd:"/restartServer", desc:"Server’ı sıfırla"},
+  {cmd:"/mute [username]", desc:"Sohbeti sustur"},
+  {cmd:"/unmute [username]", desc:"Sohbeti aç"},
+  {cmd:"/spawnBot [amount]", desc:"Bot ekle"},
+  {cmd:"/removeBots", desc:"Botları sil"},
+  {cmd:"/giveCoins [username] [amount]", desc:"Oyuncuya coin ver"}
+];
+
+const adminCmdInput = document.getElementById('admin-cmd');
+const adminCmdList = document.getElementById('admin-cmd-list');
+
+adminCmdInput.addEventListener('input', function() {
+  const val = adminCmdInput.value.trim();
+  if(val.startsWith("/")) {
+    adminCmdList.innerHTML = "";
+    let found = false;
+    adminCmds.forEach(obj => {
+      if(obj.cmd.toLowerCase().includes(val.toLowerCase())) {
+        found = true;
+        const div = document.createElement('div');
+        div.className = "cmd-item";
+        div.innerHTML = `<b>${obj.cmd}</b> <span style="color:#ccc;font-size:12px;margin-left:6px;">${obj.desc}</span>`;
+        div.onclick = function() {
+          adminCmdInput.value = obj.cmd;
+          adminCmdList.style.display = "none";
+          adminCmdInput.focus();
+        };
+        adminCmdList.appendChild(div);
+      }
+    });
+    adminCmdList.style.display = found ? "block" : "none";
+  } else {
+    adminCmdList.style.display = "none";
+  }
+});
+adminCmdInput.addEventListener('blur', () => setTimeout(()=>{adminCmdList.style.display="none";},100));
+adminCmdInput.addEventListener('focus', function() {
+  adminCmdInput.dispatchEvent(new Event('input'));
+});
+
+/* ========== Admin Panel & Komutlar ========== */
+adminCmdInput.addEventListener('keydown',async e=>{
+  if(e.key==="Enter" && isAdmin){
+    const txt = adminCmdInput.value.trim();
+    if(!txt.startsWith("/"))return;
+    const [cmd,...params] = txt.substring(1).split(" ");
+    switch(cmd){
+      case "kick":
+        db.ref('rooms/'+roomCode+'/players/'+(params[0]||"")).remove();break;
+      case "summonFood":
+        spawnFood(Number(params[0])||10);break;
+      case "clearFood":
+        db.ref('rooms/'+roomCode+'/foods').set({});break;
+      case "giveCoins":
+        db.ref('users/'+(params[0]||"")+'/coins').once('value',snap=>{
+          db.ref('users/'+(params[0]||"")+'/coins').set((snap.val()||0)+Number(params[1]||1));
+        });break;
+      default: alert("Komut yok veya eksik!");break;
+    }
+    adminCmdInput.value="";
+    adminCmdList.style.display = "none";
+  }
+});
+
+/* ========== Chat Sistemi ========== */
+const chatInput = document.getElementById('chat-input');
+chatInput.addEventListener('keydown',e=>{
+  if(e.key==="Enter" && !muted && chatInput.value.trim()){
+    db.ref('rooms/'+roomCode+'/chat').push({uid:userId, name:player.name, text:chatInput.value.trim(), t:Date.now()});
+    chatInput.value="";
+  }
+});
+db.ref('rooms/'+roomCode+'/chat').limitToLast(10).on('child_added',snap=>{
+  const m = snap.val();
+  chatMessages.push(m);
+  if(chatMessages.length>10) chatMessages.shift();
+  if(!muted) document.getElementById('msg').style.display='block',document.getElementById('msg').textContent=m.name+": "+m.text,setTimeout(()=>{document.getElementById('msg').style.display='none'},1200);
+});
+
+/* ========== Oyun Güncelleme Döngüsü ========== */
+function tick() {
+  updatePlayer();
+  checkFood();
+  renderSkins();
+}
+setInterval(tick,60);
+const ctx = canvas.getContext('2d');
+requestAnimationFrame(renderGame);
+
+const mm = document.getElementById('mini-map');
+if(mm && !mm.getContext) {
+  const newmm = document.createElement('canvas');
+  newmm.width=100;newmm.height=100;newmm.id='mini-map';
+  mm.parentNode.replaceChild(newmm, mm);
+}
+}; // window.onload sonu
+</script>
+</body>
+</html>
